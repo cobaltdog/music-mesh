@@ -1,14 +1,14 @@
 {
   "name": "Mesh",
   "short_name": "Mesh",
-  "description": "Rate songs, record transitions and play DJ sets from your own music folder.",
+  "description": "The mixes you know, one song at a time.",
   "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "display_override": ["window-controls-overlay", "standalone"],
-  "background_color": "#101014",
-  "theme_color": "#101014",
+  "background_color": "#0B0B0A",
+  "theme_color": "#0B0B0A",
   "icons": [
     { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" },
     { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },

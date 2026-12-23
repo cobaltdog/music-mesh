@@ -52,6 +52,16 @@ const Id3Read = (() => {
         else t[id] = id3Text(b[0], b.subarray(1)).split('\0').filter(Boolean).join(', ');
       } else if (id === 'COMM' && fs < 8192 && !t.COMM) {
         const b = await R.bytes(body, fs); const p = skipTerminated(b, 4, b[0]); t.COMM = id3Text(b[0], b.subarray(p));
+      } else if (id === 'GEOB' && fs < 262144) {
+        /* Serato keeps cues and its overview in GEOB frames: enc, mime\0, filename\0, description\0, data. */
+        const b = (await R.bytes(body, fs)).slice();
+        const enc = b[0]; let p = b.indexOf(0, 1) + 1;
+        p = skipTerminated(b, p, enc);
+        const q = skipTerminated(b, p, enc);
+        const desc = id3Text(enc, b.subarray(p, q)).replace(/\0.*/, '');
+        if (desc === 'Serato Markers2') t.SERATO_MARKERS = b.subarray(q);
+        else if (desc === 'Serato Overview') t.SERATO_OVERVIEW = b.subarray(q);
+        else if (desc === 'Serato BeatGrid') t.SERATO_BEATGRID = b.subarray(q);
       } else if (id === 'APIC' && (!pic || pic.type !== 3)) {
         const b = await R.bytes(body, Math.min(fs, 2048));
         const enc = b[0]; let p = 1; const z = b.indexOf(0, p);
@@ -66,6 +76,7 @@ const Id3Read = (() => {
       title: t.TIT2, artist: t.TPE1 || t.TPE2, album: t.TALB,
       bpm: t.TBPM || t['TXXX:BPM'], key: t.TKEY || t['TXXX:INITIALKEY'] || t['TXXX:KEY'],
       comment: t.COMM, grouping: t.TIT1 || t.GRP1, pic, duration: null,
+      serato: (t.SERATO_MARKERS || t.SERATO_OVERVIEW || t.SERATO_BEATGRID) ? Serato.fromGeob(t.SERATO_MARKERS, t.SERATO_OVERVIEW, t.SERATO_BEATGRID) : null,
     };
   }
   return { parse };
@@ -74,7 +85,7 @@ const Id3Read = (() => {
 const Library = (() => {
   const AUDIO_RE = /\.(flac|mp3|m4a|aac|alac|wav|aiff?|ogg|oga|opus)$/i;
   const COVER_RE = /^(cover|folder|front|album|artwork)\.(jpe?g|png|webp)$/i;
-  const CACHE_V = 2;
+  const CACHE_V = 4;                          // v3 adds Serato cues, loops and overview; v4 the beatgrid
 
   const L = {
     root: null, entries: new Map(), covers: new Map(), sorted: [], unreadable: [],
@@ -123,6 +134,7 @@ const Library = (() => {
         rawComment: one('COMMENT') || one('DESCRIPTION'),
         comment: Scheme.commentText(t), rating: Scheme.read(t),
         pic: await flacPic(file, parsed), duration: parsed.info.duration || null,
+        serato: Serato.fromFlac(t),
       };
     }
     if (ext === 'mp3' || ext === 'wav' || ext === 'aif' || ext === 'aiff') {
@@ -150,6 +162,7 @@ const Library = (() => {
       flac: !!raw.flac, title, artist, album: (raw.album || '').trim(), bpm, keyRaw, k,
       comment: raw.comment || '', rating: raw.rating || Scheme.empty(),
       pic: raw.pic || null, duration: raw.duration || null,
+      cues: raw.serato?.cues || [], loops: raw.serato?.loops || [], overview: raw.serato?.overview || null, grid: raw.serato?.grid || null,
     };
   }
 
@@ -174,7 +187,7 @@ const Library = (() => {
     catch (e) { console.error(e); throw e; }
     if (L.token !== token) return false;
     L.scan.total = files.length; L.scan.state = 'reading'; L.onProgress();
-    const cacheKey = 'tags2:' + root.name;
+    const cacheKey = 'tags4:' + root.name;
     let cache = {}; try { const c = await idb.get(cacheKey); if (c && c.v === CACHE_V) cache = c.files; } catch {}
     const fresh = {}; let i = 0;
     async function worker() {
@@ -219,7 +232,7 @@ const Library = (() => {
     reindex(e);
     artCache.delete(path);
     try {
-      const key = 'tags2:' + L.root.name, c = (await idb.get(key)) || { v: CACHE_V, files: {} };
+      const key = 'tags4:' + L.root.name, c = (await idb.get(key)) || { v: CACHE_V, files: {} };
       c.files[path] = { s: file.size, m: file.lastModified, e: cacheable(shaped) };
       await idb.set(key, c);
     } catch {}

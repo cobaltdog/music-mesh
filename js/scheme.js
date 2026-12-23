@@ -9,7 +9,8 @@ const Scheme = (() => {
     { key: 'GROOVE', code: 'GRV', label: 'Groove', low: 'Hard to dance to', high: 'Impossible not to move' },
     { key: 'ICONIC', code: 'ICN', label: 'Iconic', low: 'Unknown', high: 'Everyone knows it' },
   ];
-  const ROLES = [{ id: 'chill', label: 'Chill' }, { id: 'peak', label: 'Peak' }];
+  /* Mesh 3: "cold" marks a song that can open a set from silence. Written like the others: ROLE=chill;cold and #cold. */
+  const ROLES = [{ id: 'chill', label: 'Chill' }, { id: 'peak', label: 'Peak' }, { id: 'cold', label: 'Cold start' }];
   const LANGUAGES = [
     { id: 'en', label: 'English' }, { id: 'hi', label: 'Hindi' }, { id: 'pa', label: 'Punjabi' },
     { id: 'es', label: 'Spanish' }, { id: 'pt', label: 'Portuguese' }, { id: 'fr', label: 'French' },
@@ -39,7 +40,7 @@ const Scheme = (() => {
       if (m) r[def.key] = +m[1];
     }
     const comment = [...(tags.COMMENT || []), ...(tags.DESCRIPTION || [])].join(' ');
-    if (!r.ROLE.length) r.ROLE = [...comment.matchAll(/(?:^|\s)#(chill|peak)(?=\s|$)/gi)].map(m => m[1].toLowerCase());
+    if (!r.ROLE.length) r.ROLE = [...comment.matchAll(/(?:^|\s)#(chill|peak|cold)(?=\s|$)/gi)].map(m => m[1].toLowerCase());
     if (!r.LANGUAGE.length) r.LANGUAGE = [...comment.matchAll(/(?:^|\s)@([a-z]{2,8})(?=\s|$)/gi)].map(m => m[1].toLowerCase());
     r.ROLE = [...new Set(r.ROLE)]; r.LANGUAGE = [...new Set(r.LANGUAGE)];
     return r;
@@ -47,7 +48,7 @@ const Scheme = (() => {
 
   function missing(r) {
     const out = RATINGS.filter(d => !r[d.key]).map(d => d.label);
-    if (!r.ROLE.length) out.push('Role');
+    if (!r.ROLE.some(x => x !== 'cold')) out.push('Role');            // Cold start is extra; Chill or Peak is still asked for
     if (!r.LANGUAGE.length) out.push('Language');
     return out;
   }
@@ -91,7 +92,11 @@ const Scheme = (() => {
     return clean(((tags.COMMENT || [])[0] || ''), TOKEN_RE) || clean(((tags.DESCRIPTION || [])[0] || ''), TOKEN_RE);
   }
 
-  return { RATINGS, ROLES, LANGUAGES, empty, read, apply, missing, commentText };
+  /** Hot: every star rating is 4 or more (was "S-Tier" in Mesh 2.1). Shown as a small fire before the artwork. */
+  const isHot = r => !!r && RATINGS.every(d => (r[d.key] || 0) >= 4);
+  const isCold = r => !!r && (r.ROLE || []).includes('cold');
+
+  return { RATINGS, ROLES, LANGUAGES, empty, read, apply, missing, commentText, isHot, isCold };
 })();
 
 if (typeof module !== 'undefined') module.exports = Scheme;

@@ -1,162 +1,89 @@
 # music-mesh
 
-Manage, edit and practice your music.
-
-Three personal tools for preparing and playing DJ sets from a local FLAC library:
+Personal tools for preparing and playing DJ sets from a local FLAC library.
 
 | App | What it answers | Runs on | Data lives in |
 |---|---|---|---|
-| **Mesh** — [`index.html`](index.html) | "What do I know how to mix this song into?" | Chrome / Edge / Arc (desktop) | `.mesh` file in the music folder root |
-| **Music Manager** — [`music-manager/`](music-manager/index.html) | "What kind of song is this?" | Windows 11 desktop app, or HTML in Chrome/Edge | Tags inside each `.flac` file (Serato-visible) |
-| **Key Wheel** — [`keywheel/`](keywheel/index.html) | "Which keys can I move to from here?" | iPhone web page (home-screen app) | Browser storage only — no files |
+| **Mesh 3**: [`index.html`](index.html) | "What can I play after this?" | Chrome / Edge / Arc (desktop) | `.mesh` file in the music folder root, plus FLAC tags |
+| **Key Wheel**: [`keywheel/`](keywheel/index.html) | "Which keys can I move to from here?" | iPhone web page | Browser storage only |
+| Music Manager: [`music-manager/`](music-manager/index.html) | Retired. Rating lives in Mesh. | | |
 
 ---
 
-## 1. Mesh
+## Mesh 3
 
-One app for the whole DJ workflow, reading and writing your local music folder in Chrome, Edge or Arc:
+Three pages (Djay, Transition, Rate) and one hidden layer. Design rules: [`DESIGN.md`](DESIGN.md).
 
-- **Rate** (prepare) — Music Manager inside Mesh: Singalong, Energy, Groove, Iconic, Role, Language and a song comment, written into the FLAC tags so Serato shows them.
-- **Add music** (connect) — record a transition between two songs, with notes, the Key Wheel move and BPM difference, and suggestions of unlinked songs that fit.
-- **DJ** (perform) — play from a song, see every branch you know with its move and mixing advice, a mini Key Wheel, “Fits, not yet tried”, filters, and sort by move, BPM or any rating tag. S-Tier songs (every star rating 4+) get a gold border; hover a song for all its ratings.
+**Djay** (one page, two columns): a viewer for the transitions you have saved.
+- **Left:** the song playing, with its artwork, title, BPM, key and length. Above it are two arrows: **back** (undoes the last move) and **reset** (empties the Djay; Undo brings the set back). Below it is the waveform, zoomed to 8 bars around a fixed playhead and scrolling as the song plays, like a DJ deck. It is coloured like Serato's (red lows, green mids, blue highs) and drawn from the audio itself. Bar lines come from Serato's beatgrid, and Serato's cue points appear in their Serato colours. A thin line underneath shows the whole song and where you are in it, then the cue list, then the −10, play/pause and +10 icons.
+- **Right, "Transition into":** only the songs this one has a saved transition into. Each shows its notes and its **longest chain**: the most songs you can play in a row from it by following saved transitions (≥ means the search stopped early on a very looped mesh). The longest chains come first. Click a song to move to it. The last option, **Add a transition**, opens the Transition page with the current song on the left.
+- **Before a song is chosen**, the right side is "Start with": every song that has a transition, longest chain first.
 
-### Running
-- **Local:** open `index.html` from a clone (Chrome / Edge / Arc).
-- **Hosted:** connect the repo to Cloudflare Pages, Netlify or Vercel (static site, no build step, publish the repo root; config files included). The hosted site can be installed as an app from the address bar. It only contains the app code; your music, ratings and `.mesh` never leave your computer.
+Drag the waveform to move through the song, or click it to jump. Click the whole-song line to jump anywhere. Click a cue (or press `1`–`8`) to jump to it.
+
+**Hover a song** (or move to it with the keyboard) in any list to see a card beside it with its ratings as stars, one per line, plus role, language, key and BPM.
+
+**Transition** (one page, only for adding transitions). The song to transition from is on the left, an arrow and the notes are in the middle, and the song to transition into is on the right. Click either side, then pick from the list below. Its columns are Song, three columns you choose and Key · BPM. Click a column's name to pick what it shows: Move (key move from the other song), Tempo (change from the other song), Key, BPM, Singalong, Energy, Groove, Iconic, Role or Language. Click its arrow to sort by it. The default columns are Move, Tempo and Energy. Once the other side is chosen, the list puts the closest tempo first. It shows the key move and tempo change. Saving keeps the "from" song and clears the "into" side, so you can add several in a row. Transitions already saved from that song are listed underneath; open one to edit its notes or remove it. **Swap** flips the two songs. `Ctrl+Enter` saves.
+
+**Rate** (one page, two columns). The left column lists songs (To rate, Rated or All) with a search box. The right column has the song in focus with its waveform, then star ratings for Singalong, Energy, Groove and Iconic, plus Role, **Cold start**, Language and Comment. Everything is saved straight into the FLAC tags so Serato shows it. `Enter` saves and moves to the next song.
+
+**Icons.** A small fire before the artwork marks a hot song (every rating 4 or more). A snowflake marks a cold start (a song that can open a set from silence). These are the only icons in the app.
 
 ### What lives where
 | Fact | Stored in |
 |---|---|
 | Title, artist, artwork, BPM, key | File tags (Serato) |
-| Ratings, role, language, song comment | FLAC tags: `GROUPING` codes, `COMMENT`/`DESCRIPTION` tokens, custom fields |
-| Songs, transitions, notes | `.mesh` file in the folder root |
-| Key-move rules | `js/keyrules.js` (`KeyRules v1`, shared with Key Wheel) |
-| Notation, theme, filters, sort, rating tags shown | This browser |
+| Cue points, beatgrid, overview | Serato's tags (`SERATO_MARKERS_V2`, `SERATO_BEATGRID`, `SERATO_OVERVIEW`; MP3 GEOB). Read only, never written |
+| Ratings, role (incl. cold start), language, comment | FLAC tags: `GROUPING` codes, `#chill #peak #cold @en` tokens in `COMMENT`/`DESCRIPTION`, `ROLE=chill;cold` etc. |
+| Songs, transitions, notes | `.mesh` file (format v2, unchanged from Mesh 2) |
+| Waveforms, tag cache, last folder | This browser (IndexedDB) |
+| Notation, Transition list columns and sort | This browser (localStorage); lights on/off for this visit only |
 
-### The `.mesh` file (format v2)
-v2 adds only optional fields (`writtenBy`). v1 files open normally and are upgraded on the first save, after the original is copied to `<name>.v1-backup.mesh` (never overwritten). Files from a newer Mesh open read-only. Unknown fields are kept. Before each save Mesh checks whether another device changed the file: if only the other device did, it reloads; if both did, it merges non-overlapping edits (newer `modified` wins for the same pair) and asks when it can't.
+### Write safety
+Unchanged from Mesh 2. Only the Vorbis comment block is rewritten. STREAMINFO, pictures, Serato data and audio are copied byte for byte. The new header is parsed back before writing, and the saved tags are read back afterwards. Saving is refused if the file changed since it was read. MP3s are read only. The `.mesh` file is merged safely when another computer changed it.
 
-### Write safety (ratings)
-Only the Vorbis comment block is rewritten; STREAMINFO, pictures, Serato blocks and audio are copied byte-for-byte, and the new header is parsed back before writing. Saving is refused if the file changed since it was read, and a file locked by Serato gets “Close it in Serato and try again”. MP3s are read-only.
-
-### Shortcuts
-`/` search · `Space` play/pause · `←` `→` 10 s · `Esc` close/back · Rate: `[` `]` prev/next, `C` `P` Chill/Peak, `Enter` save & next · DJ: `1`–`9` take branch, `+` add transition · Add: `Ctrl+Enter` done.
+### Keys
+`space` play/pause · `←` `→` 10 s · `1`–`8` cues · `/` search · `d` Djay · `t` Transition · `r` rate · `b` previous song · `n` reset Djay · `↑` `↓` move through lists · `esc` close · Rate: `[` `]` previous/next, `Enter` save and next.
 
 ### Code
 | File | Module |
 |---|---|
-| `js/flactags.js` | FlacTags (from Music Manager, unchanged) |
-| `js/scheme.js` | Scheme (from Music Manager) + song comment |
-| `js/accent.js` | Accent (from Music Manager) |
-| `js/keyrules.js` | KeyRules v1 — keys, names, colours, 12 moves, `classify`, BPM rule |
-| `js/library.js` | Id3Read + one folder walk, tag/rating cache, artwork |
-| `js/meshstore.js` | Load, migrate, back up, safe save, merge, longest path |
-| `js/suggest.js` | Suggest + shared filters |
-| `js/app.js`, `js/views.js` | Views, shared player, search, settings, keyboard |
+| `js/serato.js` | Serato Markers2 cues/loops, beatgrid and overview, from FLAC Vorbis comments or MP3 GEOB |
+| `js/wave.js` | Decode audio → peak + low/mid/high levels every 10 ms, cached per file |
+| `js/suggest.js` | Not loaded since v3.7 (Djay no longer suggests); kept with its tests |
+| `js/scheme.js` | Rating scheme + cold start, hot |
+| `js/library.js` | One folder walk, tags, ratings, cues, artwork |
+| `js/meshstore.js`, `js/flactags.js`, `js/keyrules.js` | Unchanged from Mesh 2 |
+| `js/app.js` | Djay, Transition, Rate, Menu, Filter, keyboard |
 
 ### Tests
-- `node tests/core.test.js [file.flac]` — `classify` against Key Wheel for all 24 × 24 pairs, Key Wheel/KeyRules drift, Scheme comment, FLAC byte-for-byte re-tag, `.mesh` migration and merge, Suggest.
-- `python3 tests/make_library.py SITE/testlib` then `python3 tests/e2e.py` — the whole app in Chrome against a generated library (fake folder API), both themes, phone width.
+- `node tests/core.test.js [file.flac]`: Serato parsing, cold start, hot, Suggest filters and sorts, FLAC re-tag byte safety.
+- `python3 tests/make_library.py SITE/testlib`, then serve SITE with the app linked in at `localhost:8765`, then `python3 tests/e2e.py`. This runs the whole app in Chrome against generated songs with real Serato cues.
 
 ### Version history
 | Version | Date | Changes |
 |---|---|---|
-| **v2.1** | 16 Nov 2026 | Two rating tags on every song, chosen in Settings (Singalong + Energy by default), with numbers coloured blue (1) → red (5); DJ sort by any rating tag, applied to branches and “Fits, not yet tried”; S-Tier gold border when every star rating is 4 or more; hover card with all star ratings; larger mini Key Wheel with its legend behind an ⓘ button; set path removed. |
-| **v2.0** “Second Release” | 15 Nov 2026 | Rate mode (Music Manager merged in, plus song comments and a changed-on-disk check); Key Wheel moves, advice and a mini wheel in Add and DJ; Suggest; filters and sort; set path with Undo; `.mesh` v2 with backup, read-only for newer files and multi-device merge; Apple-style redesign in dark and light; installable web app; `_Serato_` skipped; unreadable files reported. Verdicts considered and dropped. Spec: [`docs/design-plan-v2.md`](docs/design-plan-v2.md). |
-| v1.0 | 31 Oct 2026 | First release: `.mesh` v1, Open/Home/Add/DJ, FLAC/MP3 tags, Camelot keys, BPM/key chips, longest path. Git tag `v1.0`. |
+| **v3.9** | 23 Dec 2026 | The Mesh mark in the top bar and on the open screen. No monospace font: labels and numbers use Atkinson Hyperlegible Next with fixed-width digits. |
+| v3.8.3 | 23 Dec 2026 | Icon in alternating depth, one colour: near rings, far dots, bars tapering between them. |
+| v3.8.1 | 23 Dec 2026 | New icon: open rings joined to solid dots, one dot in signal orange. |
+| v3.8 | 8 Dec 2026 | Hovering a song shows a rating card with stars, one rating per line. Artist lines use the normal font, not mono. |
+| v3.7 | 8 Dec 2026 | Djay becomes a viewer for saved transitions: the song playing on the left; the songs it transitions into on the right, with notes and longest chain. Click to move, back arrow to undo. “Add a transition” is the last option and opens Transition from the current song. Search, filter and the rating column left Djay. |
+| v3.6 | 8 Dec 2026 | Square-cornered buttons. Play/pause, ±10 s and Filter are icons. Transition list: choose what each of its three columns shows, and sort by any of them. |
+| v3.5 | 8 Dec 2026 | Clean buttons throughout. Defined column headers. The rating-column menu opens upwards as a vertical list. Transition list gains Move, Tempo and rating columns. Bigger Transition arrow. |
+| v3.4.1 | 8 Dec 2026 | Hovering a song shows its ratings, role and language. Play/pause sits between −10s and +10s. |
+| v3.4 | 8 Dec 2026 | Transition page: from → arrow and notes → into. Deck renamed Djay. Previous and reset arrows above the song replace Back and New set. Row actions renamed Play and Add transition. |
+| v3.3 | 7 Dec 2026 | Filter cut to Song checkboxes (Chill, Peak, Hot, Cold start), Tempo (±6%, ±10%, no limit) and Language. The Key Wheel, rating minimums, mixed-before, order and saved filters are gone. New rating column on Next: pick the rating in its header, sort with the arrow. |
+| v3.2 | 7 Dec 2026 | Waveform zoomed to 8 bars and scrolling past a fixed playhead, with bar lines from Serato's beatgrid; whole-song position line under it. |
+| v3.1 | 7 Dec 2026 | Deck and Rate are one page each, in two columns; search and filter in place on the deck. Waveform coloured by frequency like Serato. Star ratings. Play/pause icons. New set (restart DJ mode) with Undo. Folder icon and underline on Open your music folder. |
+| v3.0 | 7 Dec 2026 | Rebuilt UI to the Least Action rules: one column, one thing in focus, no cards. Deck replaces Home/Add/DJ. Waveform with Serato cue points. Suggestions are every song in the library; the Key Wheel is a filter that only removes. Custom filters you can name and keep. Fire icon for hot songs (was the S-Tier gold border). New Cold start attribute in Rate. Self-hosted Atkinson Hyperlegible fonts (the mono one was dropped in 3.9). |
+| v2.1 | 16 Nov 2026 | Rating tags on songs, S-Tier, hover card, larger wheel. |
+| v2.0 | 15 Nov 2026 | Rate mode, Key Wheel moves, Suggest, `.mesh` v2. |
+| v1.0 | 31 Oct 2026 | First release. Git tag `v1.0`. |
+
+Older versions are git tags or merges on `main`: `git checkout v1.0` restores Mesh v1.0.
 
 ---
 
-## 2. Music Manager
+## Key Wheel
 
-File: `music-manager/index.html`
-
-Rates songs directly in the existing FLAC library. Ratings are written into the files themselves, so they show up in Serato.
-
-> Retired once Mesh v2's Rate mode is confirmed on your library; kept here for reference. The comment box and changed-on-disk check exist in Mesh v2's Rate mode, not in this file.
-
-- **Library:** choose a folder; scans subfolders for FLAC, skips `_Serato_` and hidden files, reads existing tags, reports unreadable files, remembers the last folder (desktop app).
-- **Track list:** all tracks; filters To rate / Rated / All; search by title, artist, filename or comment; shows how many of the 6 fields are set; marks unsaved changes; progress (rated / left).
-- **Track info:** title, artist, embedded artwork, BPM and key from Serato's analysis (says when missing).
-- **Playback:** play/pause, seek, ±10 s, previous/next, elapsed and total time.
-- **Rating:**
-  - 1–5 for Singalong, Energy, Groove and Iconic. Clicking the selected rating again clears it.
-  - Role (multi-select): Chill, Peak.
-  - Language (multi-select): English, Hindi, Punjabi, Spanish, Portuguese, French, Arabic, Tamil, Korean, Afrikaans, Instrumental.
-  - Preview of the tags to be written; loads existing ratings from the file.
-- **Comments:** free-text comment saved to the COMMENT tag (visible in Serato's Comment column). Keeps the `#role` / `@language` tokens in that field intact.
-- **What it writes:**
-  - `GROUPING` = `SNG4 NRG3 GRV4 ICN5`
-  - `COMMENT` / `DESCRIPTION` = `#peak @en @hi`
-  - Custom fields: `SINGALONG`, `ENERGY`, `GROOVE`, `ICONIC`, `ROLE`, `LANGUAGE`
-- **Write safety:** all other tags, Serato cues/beatgrids, artwork and audio are left unchanged; new tags are verified before writing (abort on failure); refuses to save if the file changed on disk; reports files locked by Serato; writes to a temp file then replaces the original (desktop app); warns before closing with unsaved ratings.
-- **Modes:** example tracks before a folder is chosen; write mode (desktop or HTML in Chrome/Edge); read-only mode keeps ratings in the browser with JSON export.
-- **Shortcuts:** `space` play/pause, `←`/`→` seek 10 s, `[`/`]` previous/next, `C`/`P` toggle Chill/Peak, `Enter` or `Ctrl+Enter` save & next.
-- **Settings:** light/dark mode, remembered.
-- **Platforms:** Windows 11 installer, standalone HTML (Chrome/Edge), read-only web page.
-
----
-
-## 3. Key Wheel
-
-File: `keywheel/index.html`
-
-A harmonic-mixing guide on the Camelot wheel. Needs no music files.
-
-- **Keys:** all 24 (1A–12A minor, 1B–12B major), each mapped to its musical key (8A = A minor, 8B = C major); wraps 12 ↔ 1. Defaults to 8A.
-- **Transition options** for the current key, each with a keyword, direction, short explanation and mixing advice (blend freely / keep short / change on a cut or drop). All are highlighted on the wheel.
-
-| Group | Keyword | Move |
-|---|---|---|
-| Harmonic | Perfect Match | same key |
-| | Energy Up | +1 |
-| | Energy Down | −1 |
-| | Brighten | minor → relative major (A → B) |
-| | Darken | major → relative minor (B → A) |
-| Energy | Power Boost | +2 (up a whole tone) |
-| | Semitone Lift | +7 (up a half-step) |
-| | Cool Down | −2 (down a whole tone) |
-| Creative | Diagonal Lift | minor: +1 and to major (8A → 9B) |
-| | Diagonal Drop | major: −1 and to minor (8B → 7A) |
-| | Parallel Major | minor: +3 and to major (8A → 11B) |
-| | Parallel Minor | major: −3 and to minor (8B → 5A) |
-
-- **Following a set:** picking an option makes it the current key and recalculates the options. Every key is recorded as a set path (last 10 shown), with Undo and Clear.
-- **Filters:** Harmonic / Energy / Creative on or off, hidden from both the list and the wheel; says when everything is filtered out.
-- **Notation:** switch labels between Camelot (8A) and key names (Am); the other notation is always shown alongside.
-- **Remembered** on the same device: notation, current key, set path (last 40) and filters.
-- **Platform:** iPhone-sized web page, can be added to the home screen; no account, no files, no outside data.
-- **Key rules:** carries the same `KeyRules v1` block as Mesh (`js/keyrules.js`); `tests/core.test.js` fails if they drift.
-
----
-
-## How the three fit together
-
-```
-Music Manager  ──writes──▶  FLAC tags (ratings, role, language, comment)  ◀──reads──  Mesh
-Mesh           ──writes──▶  .mesh file (songs + transitions + notes)
-Key Wheel      ──rules──▶   KeyRules v1 (shared)  ──▶  Mesh Add + DJ modes
-```
-
-Each fact has exactly one home: **ratings in the files, transitions in the `.mesh` file, key theory in the Key Wheel rules.**
-
----
-
-## Repo layout
-
-```
-music-mesh/
-├── index.html, css/, js/, icons/   Mesh v2
-├── manifest.webmanifest, sw.js     install + offline shell
-├── _headers, netlify.toml, vercel.json   hosting config
-├── keywheel/index.html             Key Wheel (iPhone)
-├── music-manager/index.html        Music Manager (reference)
-├── docs/design-plan-v2.md          v2 design plan
-└── tests/                          core + browser tests, test-library generator
-```
-
-## Running
-
-Open `index.html` (or the hosted site) in Chrome, Edge or Arc and choose your music folder. Nothing is uploaded: the apps read and write files on your computer only.
-
-Older versions are git tags: `git checkout v1.0` restores Mesh v1.0 exactly.
+`keywheel/index.html`: a phone page for harmonic mixing on the Camelot wheel. It needs no music files. Uses the same `KeyRules v1` as Mesh.

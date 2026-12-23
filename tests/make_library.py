@@ -6,7 +6,7 @@ Needs ffmpeg and Pillow. Creates FLACs with Serato-style tags, Music Manager rat
 hand-typed Grouping codes on one, an MP3, an unreadable file, a _Serato_ folder, a cover.jpg
 fallback, and a v1 .mesh file with transitions and notes.
 """
-import json, math, os, random, subprocess, sys
+import base64, struct, json, math, os, random, subprocess, sys
 from PIL import Image, ImageDraw, ImageFilter
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else 'testlib'
@@ -14,7 +14,7 @@ random.seed(7)
 
 # folder, title, artist, bpm, key, rating(SNG,NRG,GRV,ICN,roles,langs) or None, comment, hue
 SONGS = [
-    ('House', 'Glass Hours', 'Kairo', 125, '9A', (4, 3, 4, 3, ['chill'], ['en']), 'skip the long intro', 262),
+    ('House', 'Glass Hours', 'Kairo', 125, '9A', (4, 3, 4, 3, ['chill', 'cold'], ['en']), 'skip the long intro', 262),
     ('House', 'Midnight Circuit', 'Nova Lane', 124, '8A', (3, 4, 5, 2, ['peak'], ['en']), '', 200),
     ('House', 'Paper Lanterns', 'Ilse Varga', 126, '10A', (5, 4, 4, 4, ['peak'], ['en', 'fr']), 'big singalong at 2:10', 18),
     ('House', 'Low Tide Club', 'Marrow & Finch', 123, '9B', None, '', 168),
@@ -66,6 +66,43 @@ def artwork(path, hue, seed):
     img = img.filter(ImageFilter.GaussianBlur(.6))
     img.save(path, quality=88)
 
+COLOURS = [(0xCC, 0, 0), (0xCC, 0x44, 0), (0, 0, 0xCC), (0xCC, 0xCC, 0), (0, 0xCC, 0), (0xCC, 0, 0xCC), (0, 0xCC, 0xCC), (0x88, 0, 0xCC)]
+
+def serato_markers(cues):
+    """Serato Markers2 as Serato writes it into a FLAC: a GEOB-style header, then 01 01 + unpadded,
+    line-wrapped base64 of the entries, then null padding. The whole value is base64 again for the Vorbis comment."""
+    inner = b'\x01\x01'
+    for i, ms, name in cues:
+        d = b'\x00' + bytes([i]) + ms.to_bytes(4, 'big') + b'\x00' + bytes(COLOURS[i]) + b'\x00\x00' + name.encode() + b'\x00'
+        inner += b'CUE\x00' + len(d).to_bytes(4, 'big') + d
+    inner += b'BPMLOCK\x00' + (1).to_bytes(4, 'big') + b'\x00' + b'\x00'
+    b = base64.b64encode(inner).rstrip(b'=')
+    body = b'\x01\x01' + b'\n'.join(b[k:k + 72] for k in range(0, len(b), 72))
+    body += b'\x00' * max(1, 470 - len(body))
+    return base64.b64encode(b'application/octet-stream\x00\x00Serato Markers2\x00' + body).decode()
+
+def env(t, dur):
+    """The loudness shape every test song follows: intro, build, drop, break, second drop, outro."""
+    if t < dur * .12: return .25
+    if t < dur * .3: return .25 + .6 * (t - dur * .12) / (dur * .18)
+    if t < dur * .55: return .95
+    if t < dur * .65: return .35
+    if t < dur * .88: return 1.0
+    return .3
+
+def serato_overview(dur, seed):
+    rnd = random.Random(seed)
+    data = b'\x01\x05'
+    for c in range(240):
+        lvl = env(c / 240 * dur, dur)
+        data += bytes(min(255, max(0, int(lvl * 200 * rnd.uniform(.7, 1)))) for _ in range(16))
+    return base64.b64encode(b'application/octet-stream\x00\x00Serato Overview\x00' + data).decode()
+
+def serato_beatgrid(bpm, first=0.0):
+    """Serato BeatGrid: 01 00, u32 marker count, one terminal marker (f32 seconds, f32 bpm), one footer byte."""
+    data = b'\x01\x00' + (1).to_bytes(4, 'big') + struct.pack('>ff', first, bpm) + b'\x00'
+    return base64.b64encode(b'application/octet-stream\x00\x00Serato BeatGrid\x00' + data).decode()
+
 def ff(args):
     subprocess.run(['ffmpeg', '-loglevel', 'error', '-y'] + args, check=True)
 
@@ -96,9 +133,15 @@ def main():
         if grouping: md += ['-metadata', f'GROUPING={grouping}']
         desc = ' '.join(['#' + r for r in rating[4]] + ['@' + l for l in rating[5]]) if rating and rating != 'manual' else ''
         if cmt or desc: want[rel] = {'COMMENT': cmt, 'DESCRIPTION': desc}
-        md += ['-metadata', 'SERATO_MARKERS_V2=AQFDT0xPUgAAAAAEAP///0JQTUxPQ0sAAAAAAQAA']  # stands in for Serato's own blocks
         dur = 75 + (n * 7) % 60
-        src = ['-f', 'lavfi', '-i', f'sine=frequency={freq:.1f}:duration={dur}:sample_rate=44100']
+        if n % 5 != 3:   # most songs carry Serato cues and an overview; a few don't
+            cues = [(0, 0, 'Start'), (1, int(dur * 120), 'Build'), (2, int(dur * 300), 'Drop'), (3, int(dur * 650), 'Drop 2')][: 2 + n % 3]
+            md += ['-metadata', 'SERATO_MARKERS_V2=' + serato_markers(cues), '-metadata', 'SERATO_OVERVIEW=' + serato_overview(dur, n), '-metadata', 'SERATO_BEATGRID=' + serato_beatgrid(125.0)]
+        D = dur   # sections: intro hats+melody, build melody+hats, drop kick+melody, break melody, drop 2 all, outro kick
+        kick = f"sin(2*PI*55*t)*exp(-mod(t,0.48)*9)*(between(t,{.3*D},{.55*D})+between(t,{.65*D},{.88*D})+gte(t,{.88*D}))"
+        mel = f"0.3*sin(2*PI*{freq:.1f}*t)*lt(t,{.88*D})*(0.6+0.4*between(t,{.12*D},{.3*D}))"
+        hat = f"(random(0)*2-1)*0.45*lt(mod(t,0.24),0.04)*(lt(t,{.3*D})+between(t,{.65*D},{.88*D}))"
+        src = ['-f', 'lavfi', '-i', f"aevalsrc='0.6*({kick})+{mel}+{hat}':s=44100:d={dur}"]
         vol = ['-af', 'volume=0.25']
         if folder == 'Disco' and title == 'Sunday Funk Club':
             ff(src + vol + md + [os.path.join(OUT, rel)])         # no embedded art → uses cover.jpg in folder

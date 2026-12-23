@@ -193,7 +193,7 @@ const MeshStore = (() => {
     const ix = new Map(songs.map((s, i) => [s.id, i]));
     const adj = songs.map(s => s.transitions.map(t => ix.get(t.to)).filter(v => v !== undefined));
     const edges = adj.reduce((a, l) => a + l.length, 0);
-    let best = n ? [0] : [], approx = false, cyclic = false;
+    let best = n ? [0] : [], approx = false, cyclic = false, lenById = null;
     const indeg = new Array(n).fill(0); adj.forEach(l => l.forEach(v => indeg[v]++));
     const order = [], q = []; indeg.forEach((d, i) => { if (!d) q.push(i); });
     const deg = indeg.slice();
@@ -201,6 +201,7 @@ const MeshStore = (() => {
     if (order.length === n) {
       const len = new Array(n).fill(1), nxt = new Array(n).fill(-1);
       for (let k = n - 1; k >= 0; k--) { const u = order[k]; for (const v of adj[u]) if (len[v] + 1 > len[u]) { len[u] = len[v] + 1; nxt[u] = v; } }
+      lenById = new Map(songs.map((x, i) => [x.id, len[i]]));
       let s = 0; for (let i = 1; i < n; i++) if (len[i] > len[s]) s = i;
       best = []; for (let u = s; u !== -1 && n; u = nxt[u]) best.push(u);
     } else {
@@ -217,10 +218,32 @@ const MeshStore = (() => {
       for (const s of starts) { if (budget < 0 || best.length === n) break; if (adj[s].length) dfs(s); }
       approx = budget < 0;
     }
-    memo = { ver: M.ver, mesh: M.mesh, songs: n, edges, longest: best.length, chain: best.map(i => songs[i]), approx, cyclic };
+    memo = { ver: M.ver, mesh: M.mesh, songs: n, edges, longest: best.length, chain: best.map(i => songs[i]), approx, cyclic, lenById, adj, ix };
     return memo;
   }
 
-  return Object.assign(M, { load, create, save, ensureSong, index, merge, interpret, checkDisk, download, stats, dirty, blank, FORMAT_VERSION });
+  /** Longest chain of transitions starting at a song, counted in songs (the song itself is 1).
+      Exact when the mesh has no loops; with loops, a bounded search, marked approx if it ran out. */
+  let cmemo = { ver: -1 };
+  function chainFrom(id) {
+    const st = stats();
+    if (cmemo.ver !== st.ver || cmemo.mesh !== st.mesh) cmemo = { ver: st.ver, mesh: st.mesh, map: new Map() };
+    if (cmemo.map.has(id)) return cmemo.map.get(id);
+    let r;
+    if (!st.cyclic) r = { n: st.lenById?.get(id) || 1, approx: false };
+    else {
+      const start = st.ix.get(id); let best = 1, budget = 2e5;
+      if (start !== undefined) {
+        const on = new Uint8Array(st.adj.length);
+        const dfs = (u, d) => { if (--budget < 0) return; on[u] = 1; if (d > best) best = d; for (const v of st.adj[u]) { if (!on[v]) dfs(v, d + 1); if (budget < 0) break; } on[u] = 0; };
+        dfs(start, 1);
+      }
+      r = { n: best, approx: budget < 0 };
+    }
+    cmemo.map.set(id, r);
+    return r;
+  }
+
+  return Object.assign(M, { load, create, save, ensureSong, index, merge, interpret, checkDisk, download, stats, chainFrom, dirty, blank, FORMAT_VERSION });
 })();
 if (typeof module !== 'undefined') module.exports = MeshStore;

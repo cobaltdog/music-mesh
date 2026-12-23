@@ -1,234 +1,170 @@
 #!/usr/bin/env python3
-"""End-to-end checks for Mesh v2 in Chrome (design plan §12), against the generated test library.
+"""Mesh 3 in Chrome against the generated library (fake folder API from tests/fakefs.js).
 
-Setup:  python3 tests/make_library.py SITE/testlib   (also writes SITE/testlib-files.json)
-        link the repo as SITE/app, then serve SITE:  python3 -m http.server 8765 -d SITE
-Run:    python3 tests/e2e.py [http://localhost:8765] [screenshot-dir]
+  python3 tests/make_library.py SITE/testlib
+  (serve SITE, with the app files linked in, at http://localhost:8765)
+  python3 tests/e2e.py [out_dir]
+
+Checks the deck, waveform + Serato cues, fire and cold-start icons, filters (Key Wheel only removes),
+saving a mix, rating with cold start written into the FLAC, both themes and phone width. Saves screenshots.
 """
-import asyncio, json, os, sys
-from playwright.async_api import async_playwright
+import os, sys
+from playwright.sync_api import sync_playwright
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else 'http://localhost:8765'
-SHOTS = sys.argv[2] if len(sys.argv) > 2 else 'shots'
-HERE = os.path.dirname(os.path.abspath(__file__))
-os.makedirs(SHOTS, exist_ok=True)
-passed = 0
+URL = 'http://localhost:8765/index.html'
+OUT = sys.argv[1] if len(sys.argv) > 1 else '/tmp/mesh-shots'
+os.makedirs(OUT, exist_ok=True)
+FAKE = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fakefs.js')).read()
+errors = []
 
-def check(cond, name):
-    global passed
-    if not cond: raise AssertionError(name)
-    passed += 1; print('  ✓', name)
+def shot(page, name, full=False):
+    page.wait_for_timeout(450)
+    page.screenshot(path=os.path.join(OUT, name + '.png'), full_page=full)
 
-async def mesh_json(pg):
-    return json.loads(await pg.evaluate("__fs.text('My Sets.mesh')"))
+def check(cond, msg):
+    if not cond: raise AssertionError(msg)
+    print('ok  ', msg)
 
-async def open_app(b, theme, w=1440, h=900, mobile=False):
-    ctx = await b.new_context(viewport={'width': w, 'height': h}, device_scale_factor=2, color_scheme=theme, is_mobile=mobile, has_touch=mobile)
-    pg = await ctx.new_page()
-    errs = []
-    pg.on('pageerror', lambda e: errs.append(str(e)))
-    pg.on('console', lambda m: errs.append(m.text) if m.type == 'error' and '404' not in m.text else None)
-    await pg.add_init_script(path=os.path.join(HERE, 'fakefs.js'))
-    await pg.goto(BASE + '/app/index.html')
-    return ctx, pg, errs
+with sync_playwright() as p:
+    b = p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--autoplay-policy=no-user-gesture-required'])
+    for scheme in ['dark', 'light']:
+        ctx = b.new_context(viewport={'width': 1280, 'height': 900}, color_scheme=scheme, device_scale_factor=1)
+        ctx.add_init_script(FAKE)
+        page = ctx.new_page()
+        page.on('console', lambda m: m.type == 'error' and errors.append(m.text))
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.goto(URL)
+        shot(page, f'{scheme}-0-open')
+        if scheme == 'dark':
+            check(page.locator('#v-open .brand svg.logo').count() == 1, 'Mesh mark on the open screen')
+            mono = page.evaluate("[...document.querySelectorAll('body *')].filter(e => /mono/i.test(getComputedStyle(e).fontFamily)).length")
+            check(mono == 0, 'no element uses a monospace font')
+        page.click('#btn-pick')
+        page.wait_for_function("window.Mesh && Library.scan.state === 'done'", timeout=20000)
+        page.wait_for_timeout(300)
+        shot(page, f'{scheme}-1-empty-deck')
+        if scheme == 'light':
+            break_after = True
+        # Djay: start list shows songs with transitions; click one to play it
+        check(page.locator('#next .it:not(.add-it)').count() >= 3 and page.locator('#next .chain').count() >= 3, 'Djay starts with songs that have transitions, each with a longest chain')
+        page.click('#next .row:has-text("Glass Hours")')
+        page.wait_for_function("document.querySelector('[data-wave] .pending')?.textContent === ''", timeout=20000)
+        page.wait_for_timeout(300)
+        if scheme == 'dark':
+            cues = page.eval_on_selector_all('.cue', 'els => els.map(e => e.textContent.trim())')
+            check(len(cues) >= 2, f'Serato cues listed under the waveform: {cues}')
+            colours = page.evaluate('''(() => { const c = document.querySelector('canvas.zoom'), g = c.getContext('2d'), d = g.getImageData(0, 0, c.width, c.height).data, s = new Set();
+              for (let i = 0; i < d.length; i += 4 * 37) if (d[i + 3] > 200) s.add((d[i] >> 5) + ',' + (d[i + 1] >> 5) + ',' + (d[i + 2] >> 5)); return s.size; })()''')
+            check(colours >= 4, f'waveform is coloured ({colours} colour groups)')
+            check(page.locator('.js-play svg').count() == 1 and page.locator('.js-back svg').count() == 1, 'play/pause and ±10 s are icons')
+            check(page.locator('.deck .flag.cold').count() == 1, 'cold-start icon before the artwork')
+            rows = page.locator('#next .it:not(.add-it)')
+            check(rows.count() == 2, 'right side lists only the 2 saved transitions from Glass Hours')
+            notes = page.eval_on_selector_all('#next .it:not(.add-it) .note', 'els => els.map(e => e.textContent)')
+            chains = page.eval_on_selector_all('#next .it:not(.add-it) .chain', 'els => els.map(e => e.textContent)')
+            check(len(notes) == 2 and len(chains) == 2, f'each option shows its notes {notes} and longest chain {chains}')
+            check(page.locator('#next .add-it').count() == 1 and page.locator('#next .it').last.locator('.t').text_content() == 'Add a transition', '“Add a transition” is the last option')
+            check(page.locator('#dq').count() == 0 and page.locator('#btn-filter').count() == 0, 'no search or filter on Djay')
+            page.click('.cue >> nth=1')
+            t = page.evaluate('document.getElementById("player").currentTime')
+            check(t > 1, f'clicking a cue seeks ({t:.1f}s)')
+            # select a transition, then go back
+            first = rows.nth(0).locator('.t').text_content()
+            rows.nth(0).locator('.row').click()
+            page.wait_for_timeout(300)
+            check(page.text_content('.deck .t') == first, f'clicking {first} selects it')
+            page.click('.js-hist')
+            page.wait_for_timeout(300)
+            check(page.text_content('.deck .t') == 'Glass Hours', 'back arrow reverses the move')
+        page.hover('#next .it >> nth=1')
+        if scheme == 'dark':
+            page.wait_for_timeout(450)
+            check(page.locator('.tip').is_visible() and page.locator('.tip .tr').count() >= 1, 'hover shows the rating card')
+        shot(page, f'{scheme}-2-deck')
+        if scheme == 'light':
+            ctx.close(); continue
 
-async def pick(pg):
-    await pg.click('#btn-pick')
-    await pg.wait_for_selector('#v-home .large-title')
-    await pg.wait_for_function("document.querySelector('#scanline') && document.querySelector('#scanline').hidden", timeout=30000)
-    await pg.wait_for_timeout(900)
+        page.click('.js-reset')
+        check(page.evaluate('Mesh.S.now') is None, 'Reset arrow empties the Djay')
+        page.click('#toast button')
+        page.wait_for_timeout(300)
+        check(page.evaluate('Mesh.S.now') is not None, 'Undo brings the set back')
+        check(page.text_content('#btn-deck') == 'Djay', 'deck is called Djay')
+        check(page.locator('.top .brand svg.logo').is_visible(), 'Mesh mark in the top bar')
+        mono = page.evaluate("[...document.querySelectorAll('body *')].filter(e => /mono/i.test(getComputedStyle(e).fontFamily)).length")
+        check(mono == 0, 'still no monospace font once the app is open')
 
-async def shot(pg, name):
-    await pg.wait_for_timeout(700)
-    await pg.screenshot(path=os.path.join(SHOTS, name + '.png'))
+        # Transition page, opened from the “Add a transition” option
+        page.click('#go-add2')
+        page.wait_for_timeout(300)
+        frm = page.evaluate('Mesh.S.mix.from')
+        check(frm == page.evaluate('Mesh.S.now'), '“Add a transition” opens Transition with the current song on the left')
+        n0 = page.evaluate(f"MeshStore.byPath.get({frm!r})?.transitions.length || 0")
+        page.fill('#mq', 'saltwater')
+        page.wait_for_timeout(150)
+        check(page.locator('#mlhead > *').count() == 5 and page.locator('#mlist .row.wc3').count() >= 1, 'Transition list has three chosen columns')
+        page.click('[data-colname="mix:1"]')
+        check(page.locator('.colmenu button').count() == 10, 'each column offers 10 things to show')
+        page.click('[data-colpick="mix:1"][data-col="BPM"]')
+        check(page.text_content('[data-colname="mix:1"]').startswith('BPM'), 'second column now shows BPM')
+        page.click('[data-coldir="mix:1"]')
+        bpms = page.evaluate("[...document.querySelectorAll('#mlist .row')].map(r => Library.get(r.dataset.p).bpm || 0)")
+        check(bpms == sorted(bpms, reverse=True), f'sorted by BPM high to low {bpms[:5]}')
+        page.click('[data-coldir="mix:1"]'); page.click('[data-coldir="mix:1"]')
+        page.fill('#mq', '')
+        page.dispatch_event('#mq', 'input')
+        shot(page, 'dark-6a-transition-list')
+        page.fill('#mq', 'saltwater')
+        page.wait_for_timeout(150)
+        page.click('#mlist .row >> nth=0')
+        page.fill('#mix-note', 'echo out on the last chorus')
+        shot(page, 'dark-6-transition')
+        page.click('#mix-save')
+        page.wait_for_timeout(300)
+        n1 = page.evaluate(f"MeshStore.byPath.get({frm!r}).transitions.length")
+        check(n1 == n0 + 1 and 'echo out on the last chorus' in page.evaluate("__fs.text('My Sets.mesh')"), 'transition saved from the Transition page')
+        check(page.evaluate('Mesh.S.mix.into') is None and page.locator('#mknown .it').count() == n1, 'into side clears, ready for the next one; list of transitions from this song updates')
+        page.click('#mknown .row >> nth=0')
+        check(page.locator('#mix-del').count() == 1, 'opening an existing transition offers Remove')
+        shot(page, 'dark-6b-transition-edit')
 
-async def main():
-    async with async_playwright() as p:
-        b = await p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--autoplay-policy=no-user-gesture-required'])
+        page.click('#btn-rate')
+        page.wait_for_timeout(300)
+        check(page.locator('#rlist .it').count() > 3 and page.locator('#RR .stars').count() == 4, 'rate: songs left, star ratings right')
+        shot(page, 'dark-5-rate')
+        cur = page.evaluate('Mesh.S.now')
+        was_cold = page.evaluate(f"Scheme.isCold(Library.get({cur!r}).rating)")
+        cues_before = page.evaluate(f"Library.get({cur!r}).cues.length")
+        page.click('#RR [data-rk="ENERGY"] [data-n="5"]')
+        page.click('[data-role="cold"]')
+        page.click('#rate-save')
+        page.wait_for_timeout(900)
+        raw = page.evaluate(f"__fs.bytes({cur!r}).then(b => new TextDecoder('latin1').decode(b))")
+        check(('#cold' in raw) == (not was_cold) and 'ENERGY=5' in raw, f'cold start {"off" if was_cold else "on"} and Energy 5 written into {cur}')
+        check(page.evaluate(f"Library.get({cur!r}).cues.length") == cues_before, 'Serato cues untouched by the re-tag')
+        shot(page, 'dark-5b-rated')
 
-        # ---------------- dark, desktop: full workflow ----------------
-        ctx, pg, errs = await open_app(b, 'dark')
-        await shot(pg, '01-open-dark')
-        await pick(pg)
-        m = await mesh_json(pg)
-        check(m['version'] == 2 and m['writtenBy'].startswith('Mesh 2'), '.mesh upgraded to v2 on first save')
-        check(m['futureField'] == {'kept': True}, 'unknown fields are kept')
-        bk = json.loads(await pg.evaluate("__fs.text('My Sets.v1-backup.mesh')"))
-        check(bk['version'] == 1 and len(bk['songs']) == len(m['songs']), 'v1 backup written with the original content')
-        check([s['id'] for s in bk['songs']] == [s['id'] for s in m['songs']] and sum(len(s['transitions']) for s in m['songs']) == 13, 'every id and transition intact')
-        check(all(t['notes'] == u['notes'] for s, o in zip(m['songs'], bk['songs']) for t, u in zip(s['transitions'], o['transitions'])), 'every note intact')
-        txt = await pg.inner_text('#v-home')
-        check('1 unreadable file' in txt and '26' in txt, 'unreadable file counted, _Serato_ and dot-files skipped')
-        check('11' in await pg.inner_text('#nav'), 'Rate badge shows songs to rate')
-        await shot(pg, '02-home-dark')
+        # menu
+        page.click('#btn-menu')
+        shot(page, 'dark-7-menu')
+        page.keyboard.press('Escape')
+        ctx.close()
 
-        # search sheet
-        await pg.keyboard.press('/')
-        await pg.wait_for_selector('#sheet.on')
-        await pg.fill('#sheet-q', 'drop the vocal')
-        await pg.wait_for_timeout(300)
-        check('Raat Ki Rani' in await pg.inner_text('#sheet-list'), 'search matches song comments')
-        await pg.fill('#sheet-q', '')
-        await pg.click('#sf-toggle'); await pg.click('#sheet-filters [data-lang="hi"]')
-        await pg.wait_for_timeout(300)
-        res = await pg.inner_text('#sheet-list')
-        check('Raat Ki Rani' in res and 'Glass Hours' not in res, 'language filter chip filters results')
-        await shot(pg, '03-search-dark')
-        await pg.keyboard.press('Escape')
+    # phone
+    ctx = b.new_context(viewport={'width': 390, 'height': 844}, color_scheme='dark', device_scale_factor=2)
+    ctx.add_init_script(FAKE)
+    page = ctx.new_page()
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.goto(URL); page.click('#btn-pick')
+    page.wait_for_function("window.Mesh && Library.scan.state === 'done'", timeout=20000)
+    page.evaluate("Mesh.take([...Library.entries.keys()].find(p => p.includes('Raat')))")
+    page.wait_for_timeout(1500)
+    shot(page, 'phone-1-deck')
+    page.keyboard.press('r'); page.wait_for_timeout(500); shot(page, 'phone-2-rate')
+    page.click('#btn-menu'); shot(page, 'phone-3-menu')
+    ctx.close()
+    b.close()
 
-        # ---------------- Rate ----------------
-        await pg.click('#nav [data-go="rate"]')
-        await pg.wait_for_selector('#rate-page .board')
-        await shot(pg, '04-rate-dark')
-        first = await pg.get_attribute('#rate-list .row[aria-current="true"]', 'data-path')
-        orig = await pg.evaluate("p => __fs.b64(p)", first)
-        await pg.click('.stars[data-rk="SINGALONG"] [data-n="4"]')
-        await pg.click('.stars[data-rk="ENERGY"] [data-n="5"]')
-        await pg.click('.stars[data-rk="GROOVE"] [data-n="3"]')
-        await pg.click('.stars[data-rk="ICONIC"] [data-n="2"]')
-        await pg.keyboard.press('p')
-        await pg.click('#rate-page [data-lang="en"]'); await pg.click('#rate-page [data-lang="hi"]')
-        await pg.fill('#rate-comment', 'mix out early')
-        await pg.wait_for_timeout(200)
-        check(await pg.locator('#rate-list .unsaved-dot').count() == 1, 'unsaved dot on the edited track')
-        await pg.click('#rate-page .disclose summary')
-        await shot(pg, '05-rate-editing-dark')
-        await pg.click('#rate-next')
-        await pg.wait_for_timeout(900)
-        tags = await pg.evaluate("""async p => { const b = await __fs.bytes(p); const r = await FlacTags.parse(new Blob([b])); return r.tags; }""", first)
-        check(tags['GROUPING'][0].endswith('SNG4 NRG5 GRV3 ICN2'), 'GROUPING codes written')
-        check(tags['COMMENT'][0] == 'mix out early #peak @en @hi', 'COMMENT = free text + tokens')
-        check(tags['DESCRIPTION'][0] == '#peak @en @hi' and tags['ENERGY'][0] == '5' and tags['LANGUAGE'][0] == 'en;hi', 'DESCRIPTION and custom fields written')
-        check(tags['SERATO_MARKERS_V2'][0].startswith('AQFD'), 'other tags kept')
-        same = await pg.evaluate("""async ([p, o]) => {
-          const nb = await __fs.bytes(p), ob = Uint8Array.from(atob(o), c => c.charCodeAt(0));
-          const a = await FlacTags.parse(new Blob([ob])), b = await FlacTags.parse(new Blob([nb]));
-          const eq = (x, y) => x.length === y.length && x.every((v, i) => v === y[i]);
-          const blocks = t => a.blocks.filter(k => k.type === t).every((k, i) => { const j = b.blocks.filter(k => k.type === t)[i]; return eq(ob.subarray(k.offset, k.offset + k.length), nb.subarray(j.offset, j.offset + j.length)); });
-          return blocks(0) && blocks(6) && eq(ob.subarray(a.audioOffset), nb.subarray(b.audioOffset)); }""", [first, orig])
-        check(same, 'STREAMINFO, pictures and audio bytes unchanged')
-        cur = await pg.get_attribute('#rate-list .row[aria-current="true"]', 'data-path')
-        check(cur != first, 'Save & next moved on')
-        # changed-on-disk check
-        await pg.click('.stars[data-rk="SINGALONG"] [data-n="2"]')
-        await pg.evaluate("p => __fs.touch(p)", cur)
-        await pg.click('#rate-save')
-        await pg.wait_for_selector('#dialog.on')
-        check('Changed since loaded' in await pg.inner_text('#dialog'), 'file changed after load is refused')
-        await pg.click('#dialog .btn.primary'); await pg.wait_for_timeout(500)
-        # locked file
-        await pg.evaluate("p => __fs.lock(p)", cur)
-        await pg.click('#rate-save'); await pg.wait_for_timeout(600)
-        check('Close it in Serato' in await pg.inner_text('#toast'), 'locked file gives the Serato message')
-        await pg.evaluate("p => __fs.lock(p, false)", cur)
-        # leaving with unsaved ratings
-        await pg.click('#nav [data-go="home"]')
-        await pg.wait_for_selector('#dialog.on')
-        check('Save your ratings?' in await pg.inner_text('#dialog'), 'leave prompt: Save / Discard / Stay')
-        await pg.click('#dialog [data-i="1"]'); await pg.wait_for_timeout(500)
-        # MP3 board greyed
-        await pg.click('#nav [data-go="rate"]'); await pg.click('#v-rate [data-v="all"]')
-        await pg.click('#rate-list [data-path$="Tape Deck Summer.mp3"]'); await pg.wait_for_timeout(400)
-        check('FLAC only' in await pg.inner_text('#rate-page'), 'MP3 rating board greyed out')
-
-        # ---------------- Add music ----------------
-        await pg.click('#nav [data-go="add"]')
-        await pg.wait_for_selector('#slotA')
-        await shot(pg, '06-add-empty-dark')
-        await pg.click('#slotA .slot-btn'); await pg.fill('#sheet-q', 'glass hours'); await pg.wait_for_timeout(200); await pg.keyboard.press('Enter')
-        await pg.wait_for_selector('.suggest')
-        sg = await pg.inner_text('.suggest')
-        check('Midnight Circuit' not in sg and 'Low Tide Club' not in sg, 'Suggest never lists a song already linked')
-        await shot(pg, '07-add-suggest-dark')
-        first_s = await pg.get_attribute('.suggest [data-suggest]', 'data-suggest')
-        await pg.click('.suggest [data-suggest]')
-        await pg.wait_for_selector('#notes')
-        await pg.fill('#notes', 'filter swap on the breakdown')
-        await shot(pg, '08-add-both-dark')
-        await pg.keyboard.press('Control+Enter')
-        await pg.wait_for_timeout(800)
-        m = await mesh_json(pg)
-        gh = next(s for s in m['songs'] if s['title'] == 'Glass Hours')
-        dst = next(s for s in m['songs'] if s['path'] == first_s)
-        check(any(t['to'] == dst['id'] and t['notes'] == 'filter swap on the breakdown' for t in gh['transitions']), 'new transition saved to .mesh')
-
-        # ---------------- DJ ----------------
-        await pg.click('#nav [data-go="home"]'); await pg.wait_for_timeout(300)
-        await pg.keyboard.press('/')
-        await pg.fill('#sheet-q', 'midnight circuit'); await pg.wait_for_timeout(200); await pg.keyboard.press('Enter')
-        await pg.wait_for_selector('#branches .branch')
-        await pg.wait_for_timeout(500)
-        await shot(pg, '09-dj-dark')
-        check(await pg.locator('#trail, .setpath').count() == 0, '2.1: set path removed')
-        check(await pg.locator('.wheel-legend').count() == 0 and await pg.locator('#wheel-info').count() == 1, '2.1: legend moved behind the i button')
-        await pg.click('#wheel-info'); await pg.wait_for_selector('#popover.on')
-        check('Creative' in await pg.inner_text('#popover'), '2.1: i button shows the legend')
-        await pg.keyboard.press('Escape')
-        ww = await pg.evaluate("document.querySelector('.miniwheel').getBoundingClientRect().width")
-        check(ww >= 300, f'2.1: wheel is larger ({ww:.0f}px)')
-        chips = await pg.inner_text('#branches .dest .chips >> nth=0')
-        check('Singalong' in chips and 'Energy' in chips, '2.1: Singalong + Energy shown by default')
-        check(await pg.locator('#branches .chip.rt b.r4, #branches .chip.rt b.r5').count() > 0, '2.1: rating numbers coloured by value')
-        check(await pg.locator('#branches .branch.s-tier').count() == 1 and 'Paper Lanterns' in await pg.inner_text('#branches .branch.s-tier'), '2.1: S-Tier gold border (Paper Lanterns: 5/4/4/4)')
-        await pg.click('#dj-sort'); await pg.wait_for_selector('#popover.on')
-        menu = await pg.inner_text('#popover')
-        check(all(x in menu for x in ['Singalong', 'Groove', 'Iconic']), '2.1: sort offers every rating tag')
-        await pg.click('#popover [data-sort="SINGALONG"]'); await pg.wait_for_timeout(400)
-        first = await pg.inner_text('#branches .dest .t >> nth=0')
-        check(first == 'Paper Lanterns', '2.1: sort by Singalong puts the highest first')
-        await pg.click('#fits summary'); await pg.wait_for_timeout(300)
-        check('by singalong' in await pg.inner_text('#fits summary'), '2.1: sort applies to Fits, not yet tried')
-        await pg.hover('#branches .dest >> nth=0'); await pg.wait_for_timeout(450)
-        hc = await pg.inner_text('#hovercard')
-        check(all(x in hc for x in ['Singalong', 'Energy', 'Groove', 'Iconic']), '2.1: hover card shows all star ratings')
-        await shot(pg, '09b-dj-hover-dark')
-        await pg.mouse.move(5, 5)
-        await pg.click('#dj-sort'); await pg.click('#popover [data-sort="move"]'); await pg.wait_for_timeout(300)
-        await pg.click('#fits summary'); await pg.wait_for_timeout(200)
-        await pg.click('#fits summary'); await pg.wait_for_timeout(300)
-        await pg.click('#dj-filter'); await pg.wait_for_selector('#popover.on')
-        await shot(pg, '10-dj-filter-dark')
-        for t in ['harmonic', 'energy', 'creative']: await pg.click(f'#popover [data-tier="{t}"]')
-        await pg.wait_for_timeout(300)
-        check('All branches are filtered out' in await pg.inner_text('#v-dj'), 'everything filtered → message + reset')
-        await pg.keyboard.press('Escape'); await pg.click('#dj-reset'); await pg.wait_for_timeout(300)
-        await pg.click('#btn-settings'); await pg.wait_for_selector('#popover.on')
-        await pg.click('#popover [data-tag="GROOVE"]'); await pg.wait_for_timeout(300)
-        chips = await pg.inner_text('.deck-info .chips')
-        check('Groove' in chips and 'Energy' in chips and 'Singalong' not in chips, '2.1: Settings picks the two tags (oldest choice drops off)')
-        await pg.click('#popover [data-tag="SINGALONG"]'); await pg.wait_for_timeout(200)
-        await pg.click('#popover [data-v="names"]'); await pg.wait_for_timeout(400)
-        await shot(pg, '11-settings-dark')
-        check('Am' in await pg.inner_text('.deck-info'), 'key-name notation applies')
-        await pg.click('#popover [data-v="camelot"]'); await pg.keyboard.press('Escape')
-        check(not errs, 'no script errors: ' + '; '.join(errs[:3]))
-        await ctx.close()
-
-        # ---------------- light theme ----------------
-        ctx, pg, errs = await open_app(b, 'light')
-        await shot(pg, '12-open-light'); await pick(pg)
-        await shot(pg, '13-home-light')
-        await pg.click('#nav [data-go="rate"]'); await pg.wait_for_selector('#rate-page .board'); await shot(pg, '14-rate-light')
-        await pg.keyboard.press('/'); await pg.fill('#sheet-q', 'paper lanterns'); await pg.wait_for_timeout(200); await pg.keyboard.press('Enter')
-        await pg.click('#nav [data-go="dj"]'); await pg.wait_for_selector('.deck-info'); await shot(pg, '15-dj-light')
-        await pg.click('#dj-add'); await pg.wait_for_selector('.suggest'); await shot(pg, '16-add-light')
-        check(not errs, 'no script errors (light): ' + '; '.join(errs[:3]))
-        await ctx.close()
-
-        # ---------------- phone width ----------------
-        ctx, pg, errs = await open_app(b, 'dark', 390, 844, True)
-        await pick(pg)
-        await shot(pg, '17-phone-home')
-        await pg.click('#tabbar [data-search]'); await pg.fill('#sheet-q', 'glass'); await pg.wait_for_timeout(200); await shot(pg, '18-phone-search'); await pg.keyboard.press('Enter')
-        await pg.click('#tabbar [data-go="dj"]'); await pg.wait_for_selector('.deck-info'); await shot(pg, '19-phone-dj')
-        await pg.screenshot(path=os.path.join(SHOTS, '19b-phone-dj-full.png'), full_page=True)
-        await pg.click('#tabbar [data-go="rate"]'); await pg.wait_for_selector('#rate-page .board'); await shot(pg, '20-phone-rate')
-        await pg.click('#tabbar [data-go="add"]'); await shot(pg, '21-phone-add')
-        sw = await pg.evaluate('document.documentElement.scrollWidth')
-        check(sw <= 390, f'no horizontal overflow at 390 px (scrollWidth {sw})')
-        check(not errs, 'no script errors (phone): ' + '; '.join(errs[:3]))
-        await ctx.close()
-        await b.close()
-    print(f'\n{passed} checks passed')
-
-asyncio.run(main())
+errors = [e for e in errors if 'favicon' not in e]
+print('console errors:', errors or 'none')
+sys.exit(1 if errors else 0)
